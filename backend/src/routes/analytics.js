@@ -57,7 +57,8 @@ router.get('/summary', auth, requireRole('admin'), async (req, res) => {
       completed_this_month: completedMonth.rows[0].completed_this_month,
     });
   } catch (error) {
-    return res.status(500).json({ error: error.message });
+    console.error(error);
+    return res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -74,7 +75,8 @@ router.get('/reports-by-category', auth, requireRole('admin'), async (req, res) 
     );
     return res.json(result.rows);
   } catch (error) {
-    return res.status(500).json({ error: error.message });
+    console.error(error);
+    return res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -91,7 +93,8 @@ router.get('/reports-per-day', auth, requireRole('admin'), async (req, res) => {
     );
     return res.json(result.rows);
   } catch (error) {
-    return res.status(500).json({ error: error.message });
+    console.error(error);
+    return res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -107,7 +110,8 @@ router.get('/task-status-breakdown', auth, requireRole('admin'), async (req, res
     );
     return res.json(result.rows);
   } catch (error) {
-    return res.status(500).json({ error: error.message });
+    console.error(error);
+    return res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -145,7 +149,8 @@ router.get('/needs-heatmap', auth, requireRole('admin'), async (req, res) => {
     );
     return res.json(result.rows);
   } catch (error) {
-    return res.status(500).json({ error: error.message });
+    console.error(error);
+    return res.status(500).json({ error: 'Internal server error' });
   }
 });
 

@@ -70,7 +70,8 @@ router.post('/register/admin', async (req, res) => {
     return res.status(201).json({ token, user, org: orgResult.rows[0] });
   } catch (error) {
     await client.query('ROLLBACK');
-    return res.status(500).json({ error: error.message });
+    console.error(error);
+    return res.status(500).json({ error: 'Internal server error' });
   } finally {
     client.release();
   }
@@ -106,7 +107,8 @@ router.post('/register/volunteer', async (req, res) => {
 
     return res.status(201).json({ token, user });
   } catch (error) {
-    return res.status(500).json({ error: error.message });
+    console.error(error);
+    return res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -141,7 +143,8 @@ router.post('/login', async (req, res) => {
       },
     });
   } catch (error) {
-    return res.status(500).json({ error: error.message });
+    console.error(error);
+    return res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -168,7 +171,8 @@ router.get('/me', auth, async (req, res) => {
     }
     return res.json({ user: result.rows[0] });
   } catch (error) {
-    return res.status(500).json({ error: error.message });
+    console.error(error);
+    return res.status(500).json({ error: 'Internal server error' });
   }
 });
 

@@ -90,7 +90,8 @@ router.post('/task/:task_id/suggest', auth, requireRole('admin'), async (req, re
 
     return res.json({ matches: hydrated.length > 0 ? hydrated : buildFallbackMatches(task, volunteers) });
   } catch (error) {
-    return res.status(500).json({ error: error.message });
+    console.error(error);
+    return res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -171,7 +172,8 @@ router.post('/task/:task_id/assign', auth, requireRole('admin'), async (req, res
     return res.status(201).json({ assignments });
   } catch (error) {
     await client.query('ROLLBACK');
-    return res.status(500).json({ error: error.message });
+    console.error(error);
+    return res.status(500).json({ error: 'Internal server error' });
   } finally {
     client.release();
   }

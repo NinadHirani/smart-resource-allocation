@@ -14,7 +14,8 @@ router.get('/profile', auth, requireRole('volunteer'), async (req, res) => {
     }
     return res.json({ profile: result.rows[0] });
   } catch (error) {
-    return res.status(500).json({ error: error.message });
+    console.error(error);
+    return res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -64,7 +65,8 @@ router.put('/profile', auth, requireRole('volunteer'), async (req, res) => {
 
     return res.json({ profile: result.rows[0] });
   } catch (error) {
-    return res.status(500).json({ error: error.message });
+    console.error(error);
+    return res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -86,7 +88,8 @@ router.get('/my-tasks', auth, requireRole('volunteer'), async (req, res) => {
 
     return res.json({ tasks: result.rows });
   } catch (error) {
-    return res.status(500).json({ error: error.message });
+    console.error(error);
+    return res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -135,7 +138,8 @@ router.patch('/assignments/:assignment_id/complete', auth, requireRole('voluntee
     return res.json({ assignment: assignment.rows[0] });
   } catch (error) {
     await client.query('ROLLBACK');
-    return res.status(500).json({ error: error.message });
+    console.error(error);
+    return res.status(500).json({ error: 'Internal server error' });
   } finally {
     client.release();
   }
@@ -164,9 +168,7 @@ router.get('/', auth, requireRole('admin'), async (req, res) => {
     const result = await pool.query(
       `SELECT
          u.id AS user_id,
-         u.email,
          vp.display_name,
-         vp.phone,
          vp.skills,
          vp.availability,
          vp.location_preference,
@@ -182,7 +184,8 @@ router.get('/', auth, requireRole('admin'), async (req, res) => {
 
     return res.json({ volunteers: result.rows });
   } catch (error) {
-    return res.status(500).json({ error: error.message });
+    console.error(error);
+    return res.status(500).json({ error: 'Internal server error' });
   }
 });
 

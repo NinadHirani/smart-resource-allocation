@@ -9,7 +9,10 @@ const { NEED_CATEGORIES, NEED_STATUSES } = require('../constants');
 const { clampNumber, toArrayFilter } = require('../utils');
 
 const router = express.Router();
-const upload = multer({ storage: multer.memoryStorage() });
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 2 * 1024 * 1024, files: 1 },
+});
 
 const validCategories = NEED_CATEGORIES;
 const validStatuses = NEED_STATUSES;
@@ -48,7 +51,8 @@ router.get('/public-org/:org_code', async (req, res) => {
     }
     return res.json({ org: org.rows[0] });
   } catch (error) {
-    return res.status(500).json({ error: error.message });
+    console.error(error);
+    return res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -106,7 +110,8 @@ router.post('/public/:org_code', async (req, res) => {
       ai_score_pending: true,
     });
   } catch (error) {
-    return res.status(500).json({ error: error.message });
+    console.error(error);
+    return res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -178,7 +183,8 @@ router.get('/', auth, requireRole('admin'), async (req, res) => {
       limit: perPage,
     });
   } catch (error) {
-    return res.status(500).json({ error: error.message });
+    console.error(error);
+    return res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -195,7 +201,8 @@ router.get('/:id', auth, requireRole('admin'), async (req, res) => {
 
     return res.json({ report: result.rows[0] });
   } catch (error) {
-    return res.status(500).json({ error: error.message });
+    console.error(error);
+    return res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -218,7 +225,8 @@ router.patch('/:id/status', auth, requireRole('admin'), async (req, res) => {
 
     return res.json({ report: result.rows[0] });
   } catch (error) {
-    return res.status(500).json({ error: error.message });
+    console.error(error);
+    return res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -238,7 +246,8 @@ router.post('/:id/rescore', auth, requireRole('admin'), async (req, res) => {
     const updated = await pool.query('SELECT * FROM need_reports WHERE id = $1', [req.params.id]);
     return res.json({ report: updated.rows[0] });
   } catch (error) {
-    return res.status(500).json({ error: error.message });
+    console.error(error);
+    return res.status(500).json({ error: 'Internal server error' });
   }
 });
 

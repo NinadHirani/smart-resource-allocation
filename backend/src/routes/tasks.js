@@ -58,7 +58,8 @@ router.post('/', auth, requireRole('admin'), async (req, res) => {
     return res.status(201).json({ task: taskResult.rows[0] });
   } catch (error) {
     await client.query('ROLLBACK');
-    return res.status(500).json({ error: error.message });
+    console.error(error);
+    return res.status(500).json({ error: 'Internal server error' });
   } finally {
     client.release();
   }
@@ -138,7 +139,8 @@ router.get('/', auth, async (req, res) => {
     const result = await pool.query(dataQuery, params);
     return res.json({ data: result.rows, total: totalResult.rows[0].total, page: currentPage, limit: perPage });
   } catch (error) {
-    return res.status(500).json({ error: error.message });
+    console.error(error);
+    return res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -184,7 +186,8 @@ router.get('/:id', auth, async (req, res) => {
 
     return res.json({ task: task.rows[0], assignments: assignments.rows });
   } catch (error) {
-    return res.status(500).json({ error: error.message });
+    console.error(error);
+    return res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -236,7 +239,8 @@ router.patch('/:id', auth, requireRole('admin'), async (req, res) => {
 
     return res.json({ task: result.rows[0] });
   } catch (error) {
-    return res.status(500).json({ error: error.message });
+    console.error(error);
+    return res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -253,7 +257,8 @@ router.delete('/:id', auth, requireRole('admin'), async (req, res) => {
 
     return res.json({ message: 'Task deleted' });
   } catch (error) {
-    return res.status(500).json({ error: error.message });
+    console.error(error);
+    return res.status(500).json({ error: 'Internal server error' });
   }
 });
 

@@ -9,6 +9,7 @@ const taskRoutes = require('./routes/tasks');
 const volunteerRoutes = require('./routes/volunteers');
 const matchingRoutes = require('./routes/matching');
 const analyticsRoutes = require('./routes/analytics');
+const { apiLimiter, authLimiter } = require('./middleware/rateLimit');
 
 const app = express();
 const port = process.env.PORT || 8080;
@@ -39,7 +40,8 @@ app.get('/health', (_req, res) => {
   res.json({ status: 'ok' });
 });
 
-app.use('/api/auth', authRoutes);
+app.use('/api', apiLimiter);
+app.use('/api/auth', authLimiter, authRoutes);
 app.use('/api/reports', reportRoutes);
 app.use('/api/tasks', taskRoutes);
 app.use('/api/volunteers', volunteerRoutes);
