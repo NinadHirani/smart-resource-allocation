@@ -7,6 +7,8 @@ const requireRole = require('../middleware/requireRole');
 const { scoreNeedReport } = require('../services/gemini');
 const { NEED_CATEGORIES, NEED_STATUSES } = require('../constants');
 const { clampNumber, toArrayFilter } = require('../utils');
+const { validateReport, scoringEnabled, validateScore } = require('../report-policy');
+const { publicReportLimiter } = require('../middleware/rateLimit');
 
 const router = express.Router();
 const upload = multer({
@@ -18,20 +20,21 @@ const validCategories = NEED_CATEGORIES;
 const validStatuses = NEED_STATUSES;
 
 async function applyUrgencyScoring(reportId) {
+  if (!scoringEnabled()) return;
   const reportResult = await pool.query('SELECT * FROM need_reports WHERE id = $1', [reportId]);
   if (reportResult.rowCount === 0) return;
 
   const report = reportResult.rows[0];
 
   try {
-    const ai = await scoreNeedReport(report);
+    const ai = validateScore(await scoreNeedReport(report));
     await pool.query(
       'UPDATE need_reports SET urgency_score = $1, urgency_reason = $2 WHERE id = $3',
       [Number(ai.urgency_score), ai.urgency_reason, reportId]
     );
   } catch (error) {
     try {
-      const retry = await scoreNeedReport(report);
+      const retry = validateScore(await scoreNeedReport(report));
       await pool.query(
         'UPDATE need_reports SET urgency_score = $1, urgency_reason = $2 WHERE id = $3',
         [Number(retry.urgency_score), retry.urgency_reason, reportId]
@@ -56,24 +59,11 @@ router.get('/public-org/:org_code', async (req, res) => {
   }
 });
 
-router.post('/public/:org_code', async (req, res) => {
+router.post('/public/:org_code', publicReportLimiter, async (req, res) => {
   const { org_code: orgCode } = req.params;
-  const {
-    reporter_name: reporterName,
-    reporter_phone: reporterPhone,
-    location,
-    category,
-    description,
-    severity_self_reported: severitySelfReported,
-    affected_count: affectedCount,
-  } = req.body;
-
-  if (!reporterName || !location || !category || !description || description.length < 20) {
+  let input;
+  try { input = validateReport(req.body); } catch {
     return res.status(400).json({ error: 'Invalid report payload' });
-  }
-
-  if (!validCategories.includes(category)) {
-    return res.status(400).json({ error: 'Invalid category' });
   }
 
   try {
@@ -90,24 +80,24 @@ router.post('/public/:org_code', async (req, res) => {
        RETURNING *`,
       [
         orgResult.rows[0].id,
-        reporterName,
-        reporterPhone || null,
-        location,
-        category,
-        description,
-        severitySelfReported || null,
-        affectedCount || null,
+        input.reporter_name,
+        input.reporter_phone,
+        input.location,
+        input.category,
+        input.description,
+        input.severity_self_reported,
+        input.affected_count,
       ]
     );
 
     const report = insert.rows[0];
 
-    applyUrgencyScoring(report.id);
+    if (scoringEnabled()) void applyUrgencyScoring(report.id).catch(() => {});
 
     return res.status(201).json({
       id: report.id,
       message: 'Your report has been submitted. Thank you.',
-      ai_score_pending: true,
+      ai_score_pending: scoringEnabled(),
     });
   } catch (error) {
     console.error(error);
@@ -231,6 +221,7 @@ router.patch('/:id/status', auth, requireRole('admin'), async (req, res) => {
 });
 
 router.post('/:id/rescore', auth, requireRole('admin'), async (req, res) => {
+  if (!scoringEnabled()) return res.status(503).json({ error: 'AI scoring is disabled. Manual review remains available.' });
   try {
     const reportCheck = await pool.query('SELECT id FROM need_reports WHERE id = $1 AND org_id = $2', [
       req.params.id,
@@ -278,14 +269,9 @@ router.post('/import/csv', auth, requireRole('admin'), upload.single('file'), as
     const row = records[i];
     const rowNo = i + 2;
 
-    const description = row.description || '';
-    if (!row.reporter_name || !row.location || !row.category || description.length < 20) {
-      errors.push({ row: rowNo, reason: 'Missing required fields or short description' });
-      continue;
-    }
-
-    if (!validCategories.includes(row.category)) {
-      errors.push({ row: rowNo, reason: 'Invalid category' });
+    let input;
+    try { input = validateReport(row); } catch {
+      errors.push({ row: rowNo, reason: 'Invalid report payload' });
       continue;
     }
 
@@ -298,13 +284,13 @@ router.post('/import/csv', auth, requireRole('admin'), upload.single('file'), as
         RETURNING id`,
         [
           req.user.org_id,
-          row.reporter_name,
-          row.reporter_phone || null,
-          row.location,
-          row.category,
-          description,
-          row.severity_self_reported || null,
-          row.affected_count ? Number(row.affected_count) : null,
+          input.reporter_name,
+          input.reporter_phone,
+          input.location,
+          input.category,
+          input.description,
+          input.severity_self_reported,
+          input.affected_count,
         ]
       );
       insertedIds.push(insert.rows[0].id);
@@ -313,9 +299,9 @@ router.post('/import/csv', auth, requireRole('admin'), upload.single('file'), as
     }
   }
 
-  Promise.allSettled(insertedIds.map((reportId) => applyUrgencyScoring(reportId)));
+  if (scoringEnabled()) void Promise.allSettled(insertedIds.map((reportId) => applyUrgencyScoring(reportId)));
 
-  return res.json({ imported: insertedIds.length, errors, ai_score_pending: insertedIds.length > 0 });
+  return res.json({ imported: insertedIds.length, errors, ai_score_pending: scoringEnabled() && insertedIds.length > 0 });
 });
 
 router.get('/import/template', auth, requireRole('admin'), async (_req, res) => {

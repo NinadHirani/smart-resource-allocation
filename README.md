@@ -82,3 +82,6 @@ Frontend:
 - If Gemini fails, urgency scoring falls back to a pending state and matching falls back to a basic rule-based scorer.
 - The Google Maps panel on report details uses an embed query generated from the stored location text.
 - The backend exposes a health endpoint at `/health`.
+
+### Controlled NGO pilot
+Public and CSV reports share bounded input validation. Manual review works by default; AI report scoring is disabled unless explicitly configured with `ENABLE_AI_REPORT_SCORING=true` and a provider key. Real reports must not be sent to external services without buyer/data-owner authorization. The public submission limiter is per-instance, not a distributed abuse control. Run `cd backend && node --test test/report-policy.test.js` and complete two-organization staging and backup/restore before accepting payment.
