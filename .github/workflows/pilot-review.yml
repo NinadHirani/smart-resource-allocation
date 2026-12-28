@@ -1,0 +1,30 @@
+name: Pilot review (no database writes)
+on:
+  push:
+    branches:
+      - unknown-developer/implementation-readiness
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CI: 'true'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Report-policy tests
+        run: node --test backend/test/report-policy.test.js
+      - name: Backend source syntax
+        run: find backend/src -name '*.js' -type f -print0 | xargs -0 -n1 node --check
+      - name: Install pinned frontend
+        working-directory: frontend
+        run: npm ci --ignore-scripts
+      - name: Build frontend
+        working-directory: frontend
+        run: npm run build
