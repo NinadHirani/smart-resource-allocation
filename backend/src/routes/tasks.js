@@ -27,6 +27,19 @@ router.post('/', auth, requireRole('admin'), async (req, res) => {
   try {
     await client.query('BEGIN');
 
+    // A task must never link a report belonging to another organization.
+    // Lock the row through commit so it cannot disappear between validation and insert.
+    if (needReportId) {
+      const ownedReport = await client.query(
+        'SELECT id FROM need_reports WHERE id = $1 AND org_id = $2 FOR UPDATE',
+        [needReportId, req.user.org_id]
+      );
+      if (ownedReport.rowCount === 0) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: 'Report not found' });
+      }
+    }
+
     const taskResult = await client.query(
       `INSERT INTO tasks(
          org_id, need_report_id, created_by, title, description, location,
@@ -75,25 +88,15 @@ router.get('/', auth, async (req, res) => {
     limit = 20,
   } = req.query;
 
-  let orgId = req.user.org_id;
-  if (req.user.role === 'volunteer') {
-    const orgLookup = await pool.query(
-      `SELECT t.org_id
-       FROM volunteer_task_assignments vta
-       JOIN tasks t ON t.id = vta.task_id
-       WHERE vta.volunteer_id = $1
-       LIMIT 1`,
-      [req.user.id]
-    );
-    orgId = orgLookup.rows[0]?.org_id || null;
+  // Volunteers can participate in multiple organizations. Scope every list
+  // query to the caller's own assignments, never an arbitrary first organization.
+  if (req.user.role === 'admin' && !req.user.org_id) {
+    return res.status(403).json({ error: 'Organization membership required' });
   }
-
-  if (!orgId) {
-    return res.json({ data: [], total: 0 });
-  }
-
-  const params = [orgId];
-  const where = ['org_id = $1'];
+  const params = [req.user.role === 'volunteer' ? req.user.id : req.user.org_id];
+  const where = [req.user.role === 'volunteer'
+    ? "EXISTS (SELECT 1 FROM volunteer_task_assignments mine WHERE mine.task_id = t.id AND mine.volunteer_id = $1 AND mine.status IN ('accepted', 'completed'))"
+    : 't.org_id = $1'];
 
   const statuses = toArrayFilter(status).filter((item) => TASK_STATUSES.includes(item));
   if (statuses.length > 0) {
@@ -166,7 +169,7 @@ router.get('/:id', auth, async (req, res) => {
 
     if (req.user.role === 'volunteer') {
       const assigned = await pool.query(
-        'SELECT id FROM volunteer_task_assignments WHERE task_id = $1 AND volunteer_id = $2',
+        "SELECT id FROM volunteer_task_assignments WHERE task_id = $1 AND volunteer_id = $2 AND status IN ('accepted', 'completed')",
         [req.params.id, req.user.id]
       );
       if (assigned.rowCount === 0) {
@@ -180,8 +183,9 @@ router.get('/:id', auth, async (req, res) => {
        JOIN volunteer_profiles vp ON vp.user_id = vta.volunteer_id
        JOIN users u ON u.id = vta.volunteer_id
        WHERE vta.task_id = $1
+       ${req.user.role === 'volunteer' ? 'AND vta.volunteer_id = $2' : ''}
        ORDER BY vta.assigned_at DESC`,
-      [req.params.id]
+      req.user.role === 'volunteer' ? [req.params.id, req.user.id] : [req.params.id]
     );
 
     return res.json({ task: task.rows[0], assignments: assignments.rows });

@@ -69,8 +69,10 @@ router.post('/task/:task_id/suggest', auth, requireRole('admin'), async (req, re
     let matches = [];
 
     try {
-      const ai = await matchVolunteers(task, volunteers);
-      matches = Array.isArray(ai.matches) ? ai.matches : [];
+      if (process.env.ENABLE_AI_VOLUNTEER_MATCHING === 'true') {
+        const ai = await matchVolunteers(task, volunteers);
+        matches = Array.isArray(ai.matches) ? ai.matches : [];
+      }
     } catch (error) {
       matches = [];
     }
@@ -98,7 +100,8 @@ router.post('/task/:task_id/suggest', auth, requireRole('admin'), async (req, re
 router.post('/task/:task_id/assign', auth, requireRole('admin'), async (req, res) => {
   const { task_id: taskId } = req.params;
   const { volunteer_id: volunteerId, volunteer_ids: volunteerIds, match_score: matchScore, reason } = req.body;
-  const assignees = Array.isArray(volunteerIds) && volunteerIds.length > 0 ? volunteerIds : volunteerId ? [volunteerId] : [];
+  const requested = Array.isArray(volunteerIds) && volunteerIds.length > 0 ? volunteerIds : volunteerId ? [volunteerId] : [];
+  const assignees = [...new Set(requested)];
 
   if (assignees.length === 0) {
     return res.status(400).json({ error: 'volunteer_id or volunteer_ids is required' });
@@ -108,7 +111,7 @@ router.post('/task/:task_id/assign', auth, requireRole('admin'), async (req, res
   try {
     await client.query('BEGIN');
 
-    const taskResult = await client.query('SELECT * FROM tasks WHERE id = $1 AND org_id = $2', [
+    const taskResult = await client.query('SELECT * FROM tasks WHERE id = $1 AND org_id = $2 FOR UPDATE', [
       taskId,
       req.user.org_id,
     ]);
@@ -118,7 +121,21 @@ router.post('/task/:task_id/assign', auth, requireRole('admin'), async (req, res
       return res.status(404).json({ error: 'Task not found' });
     }
 
-    if (assignees.length > (taskResult.rows[0].volunteer_count_needed || 1)) {
+    const task = taskResult.rows[0];
+    if (!['open', 'in_progress'].includes(task.status)) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: 'Task is closed' });
+    }
+
+    // Count existing assignments, including completed ones. The task row lock
+    // serializes requests for this task before counting and writing assignments.
+    const active = await client.query(
+      "SELECT volunteer_id FROM volunteer_task_assignments WHERE task_id = $1 AND status IN ('accepted','completed')",
+      [taskId]
+    );
+    const occupied = new Set(active.rows.map(row => row.volunteer_id));
+    const fresh = assignees.filter(id => !occupied.has(id));
+    if (fresh.length + occupied.size > (task.volunteer_count_needed || 1)) {
       await client.query('ROLLBACK');
       return res.status(400).json({ error: 'Assignment exceeds volunteer_count_needed' });
     }
@@ -137,6 +154,7 @@ router.post('/task/:task_id/assign', auth, requireRole('admin'), async (req, res
     }
 
     const assignments = [];
+    const notified = new Set();
     for (const assigneeId of assignees) {
       const assignmentResult = await client.query(
         `INSERT INTO volunteer_task_assignments(
@@ -147,18 +165,27 @@ router.post('/task/:task_id/assign', auth, requireRole('admin'), async (req, res
              gemini_reason = EXCLUDED.gemini_reason,
              status = 'accepted',
              assigned_at = NOW()
+         WHERE volunteer_task_assignments.status = 'withdrawn'
          RETURNING *`,
         [assigneeId, taskId, req.user.id, matchScore || null, reason || null]
       );
-      assignments.push(assignmentResult.rows[0]);
+      if (assignmentResult.rowCount > 0) {
+        assignments.push(assignmentResult.rows[0]);
+        notified.add(assigneeId);
+      } else {
+        const existing = await client.query(
+          'SELECT * FROM volunteer_task_assignments WHERE volunteer_id = $1 AND task_id = $2',
+          [assigneeId, taskId]
+        );
+        assignments.push(existing.rows[0]);
+      }
     }
 
-    await client.query("UPDATE tasks SET status = 'in_progress' WHERE id = $1", [taskId]);
+    if (notified.size > 0) await client.query("UPDATE tasks SET status = 'in_progress' WHERE id = $1", [taskId]);
 
     await client.query('COMMIT');
 
-    const task = taskResult.rows[0];
-    volunteerResult.rows.forEach((volunteer) => {
+    volunteerResult.rows.filter(volunteer => notified.has(volunteer.id)).forEach((volunteer) => {
       sendAssignmentEmail({
         to: volunteer.email,
         task,
