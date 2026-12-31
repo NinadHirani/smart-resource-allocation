@@ -94,54 +94,69 @@ router.get('/my-tasks', auth, requireRole('volunteer'), async (req, res) => {
 });
 
 router.patch('/assignments/:assignment_id/complete', auth, requireRole('volunteer'), async (req, res) => {
-  const client = await pool.connect();
+  let client;
   try {
+    client = await pool.connect();
     await client.query('BEGIN');
 
-    const assignment = await client.query(
-      `UPDATE volunteer_task_assignments
-       SET status = 'completed', completed_at = NOW()
-       WHERE id = $1 AND volunteer_id = $2
-       RETURNING *`,
+    // Acquire the task row first, exactly like matching and capacity edits.
+    // Separate completions cannot calculate counts against stale task state.
+    const taskResult = await client.query(
+      `SELECT t.id, t.status, t.volunteer_count_needed
+       FROM tasks t
+       JOIN volunteer_task_assignments vta ON vta.task_id = t.id
+       WHERE vta.id = $1 AND vta.volunteer_id = $2 FOR UPDATE OF t`,
       [req.params.assignment_id, req.user.id]
     );
-
-    if (assignment.rowCount === 0) {
+    if (taskResult.rowCount === 0) {
       await client.query('ROLLBACK');
       return res.status(404).json({ error: 'Assignment not found' });
     }
-
-    const taskId = assignment.rows[0].task_id;
-
-    const stats = await client.query(
-      `SELECT
-         COUNT(*) FILTER (WHERE status = 'accepted')::int AS accepted,
-         COUNT(*) FILTER (WHERE status = 'completed')::int AS completed
-       FROM volunteer_task_assignments
-       WHERE task_id = $1`,
-      [taskId]
+    const task = taskResult.rows[0];
+    const existing = await client.query(
+      'SELECT * FROM volunteer_task_assignments WHERE id = $1 AND volunteer_id = $2 FOR UPDATE',
+      [req.params.assignment_id, req.user.id]
     );
-
-    const task = await client.query('SELECT volunteer_count_needed FROM tasks WHERE id = $1', [taskId]);
-    const needed = task.rows[0]?.volunteer_count_needed || 1;
-
-    const completedCount = stats.rows[0].completed;
-    const acceptedCount = stats.rows[0].accepted;
-
-    if (completedCount >= needed) {
-      await client.query("UPDATE tasks SET status = 'completed', completed_at = NOW() WHERE id = $1", [taskId]);
-    } else if (acceptedCount > 0) {
-      await client.query("UPDATE tasks SET status = 'in_progress' WHERE id = $1", [taskId]);
+    if (existing.rowCount === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Assignment not found' });
+    }
+    const current = existing.rows[0];
+    // Retries do not change the completion timestamp or reopen a closed task.
+    if (current.status === 'completed') {
+      await client.query('COMMIT');
+      return res.json({ assignment: current });
+    }
+    if (current.status !== 'accepted' || !['open', 'in_progress'].includes(task.status)) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: 'Assignment is no longer active' });
+    }
+    const assignment = await client.query(
+      `UPDATE volunteer_task_assignments
+       SET status = 'completed', completed_at = NOW()
+       WHERE id = $1 AND volunteer_id = $2 AND status = 'accepted'
+       RETURNING *`,
+      [req.params.assignment_id, req.user.id]
+    );
+    const stats = await client.query(
+      `SELECT COUNT(*) FILTER (WHERE status = 'completed')::int AS completed
+       FROM volunteer_task_assignments WHERE task_id = $1`,
+      [task.id]
+    );
+    if (stats.rows[0].completed >= (task.volunteer_count_needed || 1)) {
+      await client.query("UPDATE tasks SET status = 'completed', completed_at = NOW() WHERE id = $1", [task.id]);
+    } else {
+      await client.query("UPDATE tasks SET status = 'in_progress' WHERE id = $1", [task.id]);
     }
 
     await client.query('COMMIT');
     return res.json({ assignment: assignment.rows[0] });
   } catch (error) {
-    await client.query('ROLLBACK');
-    console.error(error);
+    if (client) await client.query('ROLLBACK').catch(() => {});
+    console.error('Completion transaction failed', error.code || 'unknown');
     return res.status(500).json({ error: 'Internal server error' });
   } finally {
-    client.release();
+    client?.release();
   }
 });
 

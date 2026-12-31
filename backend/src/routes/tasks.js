@@ -6,6 +6,11 @@ const { NEED_CATEGORIES, TASK_STATUSES } = require('../constants');
 const { clampNumber, toArrayFilter } = require('../utils');
 
 const router = express.Router();
+function parseCapacity(raw) {
+  if (typeof raw !== 'number' && !(typeof raw === 'string' && /^\d+$/.test(raw))) return null;
+  const value = Number(raw);
+  return Number.isInteger(value) && value >= 1 && value <= 1000 ? value : null;
+}
 
 router.post('/', auth, requireRole('admin'), async (req, res) => {
   const {
@@ -17,14 +22,20 @@ router.post('/', auth, requireRole('admin'), async (req, res) => {
     required_skills: requiredSkills = [],
     volunteer_count_needed: volunteerCountNeeded = 1,
     deadline,
-  } = req.body;
+  } = req.body || {};
 
   if (!title || !description || !location || !category) {
     return res.status(400).json({ error: 'Missing required task fields' });
   }
 
-  const client = await pool.connect();
+  const capacity = parseCapacity(volunteerCountNeeded);
+  if (capacity === null) {
+    return res.status(400).json({ error: 'volunteer_count_needed must be an integer from 1 to 1000' });
+  }
+
+  let client;
   try {
+    client = await pool.connect();
     await client.query('BEGIN');
 
     // A task must never link a report belonging to another organization.
@@ -55,7 +66,7 @@ router.post('/', auth, requireRole('admin'), async (req, res) => {
         location,
         category,
         requiredSkills,
-        volunteerCountNeeded,
+        capacity,
         deadline || null,
       ]
     );
@@ -70,11 +81,11 @@ router.post('/', auth, requireRole('admin'), async (req, res) => {
     await client.query('COMMIT');
     return res.status(201).json({ task: taskResult.rows[0] });
   } catch (error) {
-    await client.query('ROLLBACK');
-    console.error(error);
+    if (client) await client.query('ROLLBACK').catch(() => {});
+    console.error('Task creation failed', error.code || 'unknown');
     return res.status(500).json({ error: 'Internal server error' });
   } finally {
-    client.release();
+    client?.release();
   }
 });
 
@@ -196,55 +207,62 @@ router.get('/:id', auth, async (req, res) => {
 });
 
 router.patch('/:id', auth, requireRole('admin'), async (req, res) => {
-  const allowedFields = [
-    'title',
-    'description',
-    'location',
-    'category',
-    'required_skills',
-    'volunteer_count_needed',
-    'deadline',
-    'status',
-  ];
-
+  const body = req.body || {};
+  const allowedFields = ['title', 'description', 'location', 'category', 'required_skills',
+    'volunteer_count_needed', 'deadline', 'status'];
   const updates = [];
   const params = [];
-
+  const has = (key) => Object.prototype.hasOwnProperty.call(body, key);
+  const capacity = has('volunteer_count_needed') ? parseCapacity(body.volunteer_count_needed) : null;
+  if (has('volunteer_count_needed') && capacity === null) {
+    return res.status(400).json({ error: 'volunteer_count_needed must be an integer from 1 to 1000' });
+  }
+  if (has('status') && !TASK_STATUSES.includes(body.status)) {
+    return res.status(400).json({ error: 'Invalid task status' });
+  }
   for (const field of allowedFields) {
-    if (Object.prototype.hasOwnProperty.call(req.body, field)) {
-      params.push(req.body[field]);
+    if (has(field)) {
+      params.push(field === 'volunteer_count_needed' ? capacity : body[field]);
       updates.push(`${field} = $${params.length}`);
     }
   }
-
-  if (Object.prototype.hasOwnProperty.call(req.body, 'status') && req.body.status === 'completed') {
-    params.push(new Date().toISOString());
-    updates.push(`completed_at = $${params.length}`);
+  if (!updates.length) return res.status(400).json({ error: 'No valid fields provided' });
+  if (has('status')) {
+    updates.push(body.status === 'completed' ? 'completed_at = COALESCE(completed_at, NOW())' : 'completed_at = NULL');
   }
 
-  if (updates.length === 0) {
-    return res.status(400).json({ error: 'No valid fields provided' });
-  }
-
-  params.push(req.params.id, req.user.org_id);
-
+  let client;
   try {
-    const result = await pool.query(
-      `UPDATE tasks
-       SET ${updates.join(', ')}
-       WHERE id = $${params.length - 1} AND org_id = $${params.length}
-       RETURNING *`,
-      params
-    );
-
-    if (result.rowCount === 0) {
+    client = await pool.connect();
+    await client.query('BEGIN');
+    // All capacity/completion writers lock the same task before inspecting assignments.
+    const owned = await client.query('SELECT id FROM tasks WHERE id = $1 AND org_id = $2 FOR UPDATE',
+      [req.params.id, req.user.org_id]);
+    if (!owned.rowCount) {
+      await client.query('ROLLBACK');
       return res.status(404).json({ error: 'Task not found' });
     }
-
+    if (capacity !== null) {
+      const occupied = await client.query(
+        "SELECT COUNT(*)::int AS count FROM volunteer_task_assignments WHERE task_id=$1 AND status IN ('accepted','completed')",
+        [req.params.id]);
+      if (occupied.rows[0].count > capacity) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({ error: 'Capacity cannot be below active or completed assignments' });
+      }
+    }
+    params.push(req.params.id, req.user.org_id);
+    const result = await client.query(
+      `UPDATE tasks SET ${updates.join(', ')}
+       WHERE id = $${params.length - 1} AND org_id = $${params.length} RETURNING *`, params);
+    await client.query('COMMIT');
     return res.json({ task: result.rows[0] });
   } catch (error) {
-    console.error(error);
+    if (client) await client.query('ROLLBACK').catch(() => {});
+    console.error('Task update failed', error.code || 'unknown');
     return res.status(500).json({ error: 'Internal server error' });
+  } finally {
+    client?.release();
   }
 });
 

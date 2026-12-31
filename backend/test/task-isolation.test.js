@@ -11,6 +11,7 @@ delete process.env.DATABASE_URL;
 process.env.JWT_SECRET = 'local-synthetic-test-only';
 const pool = require('../src/db/pool');
 const tasks = require('../src/routes/tasks');
+const volunteers = require('../src/routes/volunteers');
 const sent = [];
 let providerCalls = 0;
 let failMail = false;
@@ -62,12 +63,12 @@ test('task creation and reads enforce organization and assignment boundaries', a
       const {rows}=await db.query("INSERT INTO need_reports(org_id,reporter_name,location,category,description) VALUES($1,'Fixture','Fixture','Food','Fixture') RETURNING id",[org]);
       reports.push(rows[0].id);
     }
-    const app=express(); app.use(express.json()); app.use('/tasks',tasks); app.use('/matching',matching);
+    const app=express(); app.use(express.json()); app.use('/tasks',tasks); app.use('/matching',matching); app.use('/volunteers',volunteers);
     server=app.listen(0,'127.0.0.1');
     await new Promise(resolve=>server.once('listening',resolve));
     const origin='http://127.0.0.1:'+server.address().port;
     async function request(who,method,route='',body) {
-      const res=await fetch(origin+(route.startsWith('/matching/') ? route : '/tasks'+route),{method,headers:{Authorization:'Bearer '+jwt.sign(who,process.env.JWT_SECRET),'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
+      const res=await fetch(origin+(route.startsWith('/matching/') || route.startsWith('/volunteers/') ? route : '/tasks'+route),{method,headers:{Authorization:'Bearer '+jwt.sign(who,process.env.JWT_SECRET),'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
       return {status:res.status,json:await res.json()};
     }
     const task={title:'Fixture',description:'Fictional',location:'Demo',category:'Food'};
@@ -125,6 +126,30 @@ test('task creation and reads enforce organization and assignment boundaries', a
     assert.equal((await request(adminB,'POST',matchRoute+'/assign',{volunteer_id:other.id})).status,404);
     const assigned=await db.query('SELECT COUNT(*)::int AS count FROM volunteer_task_assignments WHERE task_id=$1',[matchId]);
     assert.equal(assigned.rows[0].count,1);
+    for (const capacity of [-1, 0, 1.5, true, null, 1001]) {
+      assert.equal((await request(adminA,'POST','',{...task,volunteer_count_needed:capacity})).status,400);
+    }
+    assert.equal((await request(adminA,'POST',matchRoute+'/assign',{volunteer_ids:['not-uuid']})).status,400);
+    const twoTask = await request(adminA,'POST','',{...task,volunteer_count_needed:2});
+    const twoId = twoTask.json.task.id;
+    const two = await request(adminA,'POST','/matching/task/'+twoId+'/assign',{volunteer_ids:[volunteer.id,other.id]});
+    assert.equal(two.status,201);
+    assert.equal((await request(adminA,'PATCH','/'+twoId,{volunteer_count_needed:1})).status,409);
+    assert.equal((await request(adminB,'PATCH','/'+twoId,{volunteer_count_needed:3})).status,404);
+    const [first,second]=[volunteer,other].map(who=>two.json.assignments.find(x=>x.volunteer_id===who.id).id);
+    const complete = id => '/volunteers/assignments/'+id+'/complete';
+    assert.equal((await request(other,'PATCH',complete(first))).status,404);
+    const completed = await request(volunteer,'PATCH',complete(first));
+    assert.equal(completed.status,200);
+    const repeated = await request(volunteer,'PATCH',complete(first));
+    assert.equal(repeated.json.assignment.completed_at,completed.json.assignment.completed_at);
+    assert.equal((await request(other,'PATCH',complete(second))).status,200);
+    assert.equal((await request(adminA,'GET','/'+twoId)).json.task.status,'completed');
+    const withdrawn = await db.query("SELECT id FROM volunteer_task_assignments WHERE task_id=$1 AND volunteer_id=$2",[aOther,volunteer.id]);
+    assert.equal((await request(volunteer,'PATCH',complete(withdrawn.rows[0].id))).status,409);
+    assert.equal((await request(adminA,'PATCH','/'+matchId,{status:'cancelled'})).status,200);
+    assert.equal((await request(volunteer,'PATCH',complete(accepted.json.assignments[0].id))).status,409);
+    assert.equal((await request(adminA,'GET','/'+matchId)).json.task.status,'cancelled');
 
   } finally {
     if(server) await new Promise(resolve=>server.close(resolve));

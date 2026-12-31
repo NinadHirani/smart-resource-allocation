@@ -99,16 +99,23 @@ router.post('/task/:task_id/suggest', auth, requireRole('admin'), async (req, re
 
 router.post('/task/:task_id/assign', auth, requireRole('admin'), async (req, res) => {
   const { task_id: taskId } = req.params;
-  const { volunteer_id: volunteerId, volunteer_ids: volunteerIds, match_score: matchScore, reason } = req.body;
+  const { volunteer_id: volunteerId, volunteer_ids: volunteerIds, match_score: matchScore, reason } = req.body || {};
   const requested = Array.isArray(volunteerIds) && volunteerIds.length > 0 ? volunteerIds : volunteerId ? [volunteerId] : [];
-  const assignees = [...new Set(requested)];
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  if (!uuid.test(taskId) || requested.length > 1000 || requested.some(id => typeof id !== 'string' || !uuid.test(id))
+      || (matchScore != null && (!Number.isInteger(matchScore) || matchScore < 0 || matchScore > 100))
+      || (reason != null && (typeof reason !== 'string' || reason.length > 2000))) {
+    return res.status(400).json({ error: 'Invalid assignment payload' });
+  }
+  const assignees = [...new Set(requested.map(id => id.toLowerCase()))];
 
   if (assignees.length === 0) {
     return res.status(400).json({ error: 'volunteer_id or volunteer_ids is required' });
   }
 
-  const client = await pool.connect();
+  let client;
   try {
+    client = await pool.connect();
     await client.query('BEGIN');
 
     const taskResult = await client.query('SELECT * FROM tasks WHERE id = $1 AND org_id = $2 FOR UPDATE', [
@@ -167,7 +174,7 @@ router.post('/task/:task_id/assign', auth, requireRole('admin'), async (req, res
              assigned_at = NOW()
          WHERE volunteer_task_assignments.status = 'withdrawn'
          RETURNING *`,
-        [assigneeId, taskId, req.user.id, matchScore || null, reason || null]
+        [assigneeId, taskId, req.user.id, matchScore ?? null, reason ?? null]
       );
       if (assignmentResult.rowCount > 0) {
         assignments.push(assignmentResult.rows[0]);
@@ -198,11 +205,11 @@ router.post('/task/:task_id/assign', auth, requireRole('admin'), async (req, res
 
     return res.status(201).json({ assignments });
   } catch (error) {
-    await client.query('ROLLBACK');
-    console.error(error);
+    if (client) await client.query('ROLLBACK').catch(() => {});
+    console.error('Assignment transaction failed', error.code || 'unknown');
     return res.status(500).json({ error: 'Internal server error' });
   } finally {
-    client.release();
+    client?.release();
   }
 });
 
