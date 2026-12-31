@@ -36,9 +36,10 @@ jobs:
       - name: Install pinned backend (no native install scripts)
         working-directory: backend
         run: npm ci --ignore-scripts
-      - name: Report policy, embedded isolation and real PostgreSQL concurrency
+      - name: Report policy, isolation, PostgreSQL concurrency and backup recovery
         env:
           SRA_FIXTURE_POSTGRES_URL: postgresql://fixture:fixture@127.0.0.1:5432/sra_fixture
+          SRA_FIXTURE_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: node --test backend/test/*.test.js
       - name: Backend source syntax
         run: find backend/src -name '*.js' -type f -print0 | xargs -0 -n1 node --check
